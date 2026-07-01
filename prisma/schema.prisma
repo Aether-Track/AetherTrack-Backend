@@ -1,0 +1,165 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ShipmentStatus {
+  CREATED
+  IN_TRANSIT
+  AT_CHECKPOINT
+  DELIVERED
+  DISPUTED
+  CANCELLED
+}
+
+enum EventType {
+  SHIPMENT_CREATED
+  LOCATION_UPDATED
+  MILESTONE_CONFIRMED
+  STATUS_CHANGED
+  CUSTODY_TRANSFERRED
+  PAYMENT_DEPOSITED
+  PAYMENT_RELEASED
+  DISPUTE_RAISED
+  DISPUTE_RESOLVED
+}
+
+enum UserRole {
+  SHIPPER
+  CARRIER
+  RECEIVER
+  ADMIN
+}
+
+model User {
+  id              String    @id @default(cuid())
+  stellarAddress  String    @unique
+  displayName     String?
+  email           String?   @unique
+  avatarUrl       String?
+  role            UserRole  @default(SHIPPER)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  shipmentsAsShipper  Shipment[] @relation("Shipper")
+  shipmentsAsCarrier  Shipment[] @relation("Carrier")
+  shipmentsAsReceiver Shipment[] @relation("Receiver")
+  events              ShipmentEvent[]
+
+  @@map("users")
+}
+
+model Shipment {
+  id                    String          @id @default(cuid())
+  contractShipmentId    String?         @unique  // on-chain Bytes ID (hex encoded)
+  trackingNumber        String          @unique @default(cuid())
+  status                ShipmentStatus  @default(CREATED)
+
+  shipperId             String
+  carrierId             String
+  receiverId            String
+
+  shipper               User            @relation("Shipper", fields: [shipperId], references: [id])
+  carrier               User            @relation("Carrier", fields: [carrierId], references: [id])
+  receiver              User            @relation("Receiver", fields: [receiverId], references: [id])
+
+  origin                String
+  destination           String
+  estimatedDelivery     DateTime?
+
+  // Cargo
+  cargoDescription      String
+  weightG               BigInt
+  volumeCm3             BigInt
+  isHazmat              Boolean         @default(false)
+  isTempControlled      Boolean         @default(false)
+  declaredValueUsd      Decimal?        @db.Decimal(18, 2)
+
+  // Escrow
+  escrowContractId      String?
+  totalAmountStroops    BigInt?
+  tokenAddress          String?
+
+  // On-chain references
+  createTxHash          String?
+  currentLatitude       Decimal?        @db.Decimal(10, 7)
+  currentLongitude      Decimal?        @db.Decimal(10, 7)
+  lastLocationAt        DateTime?
+
+  milestones            Milestone[]
+  events                ShipmentEvent[]
+  locationHistory       LocationRecord[]
+
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+
+  @@index([shipperId])
+  @@index([carrierId])
+  @@index([receiverId])
+  @@index([status])
+  @@map("shipments")
+}
+
+model Milestone {
+  id              String    @id @default(cuid())
+  shipmentId      String
+  shipment        Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  index           Int
+  description     String
+  locationName    String
+  expectedAt      DateTime?
+  confirmedAt     DateTime?
+  confirmedByAddr String?
+  isConfirmed     Boolean   @default(false)
+
+  // Payment slice
+  amountStroops   BigInt?
+  paymentReleased Boolean   @default(false)
+  paymentReleasedAt DateTime?
+
+  createdAt       DateTime  @default(now())
+
+  @@unique([shipmentId, index])
+  @@map("milestones")
+}
+
+model LocationRecord {
+  id          String    @id @default(cuid())
+  shipmentId  String
+  shipment    Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  latitude    Decimal   @db.Decimal(10, 7)
+  longitude   Decimal   @db.Decimal(10, 7)
+  altitudeM   Int?
+  reporterAddr String
+  metadata    Json?
+  txHash      String?
+  recordedAt  DateTime  @default(now())
+
+  @@index([shipmentId])
+  @@map("location_records")
+}
+
+model ShipmentEvent {
+  id          String    @id @default(cuid())
+  shipmentId  String
+  shipment    Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  type        EventType
+  actorId     String?
+  actor       User?     @relation(fields: [actorId], references: [id])
+  actorAddr   String?
+  payload     Json?
+  txHash      String?
+  ledgerSeq   Int?
+  occurredAt  DateTime  @default(now())
+
+  @@index([shipmentId])
+  @@index([type])
+  @@map("shipment_events")
+}
